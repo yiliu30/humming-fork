@@ -1,0 +1,1203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Humming — GEMM Support Matrix &amp; Packaging Summary</title>
+<style>
+  :root {
+    --bg: #f7f8fc;
+    --surface: #ffffff;
+    --surface2: #eef0f8;
+    --border: #d0d5e8;
+    --accent: #3a5bd9;
+    --accent2: #0d8c6b;
+    --accent3: #b07d00;
+    --accent4: #c0392b;
+    --accent5: #7b2fa0;
+    --text: #1a1e2e;
+    --text-dim: #5a6380;
+    --green: #2e7d32;
+    --orange: #e65100;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+    padding: 2rem;
+  }
+  h1 { font-size: 1.8rem; color: #111827; margin-bottom: 0.3rem; }
+  .subtitle { color: var(--text-dim); margin-bottom: 2.5rem; font-size: 0.9rem; }
+  h2 {
+    font-size: 1.1rem;
+    color: var(--accent2);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    margin: 2.5rem 0 0.9rem;
+    padding-bottom: 0.4rem;
+    border-bottom: 2px solid var(--border);
+  }
+  h3 { font-size: 0.95rem; color: var(--accent); margin: 1.2rem 0 0.5rem; }
+
+  /* Card layout */
+  .card-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1rem 1.2rem;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+  }
+  .card-title {
+    font-weight: 700;
+    font-size: 0.85rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-bottom: 0.6rem;
+  }
+
+  /* Tables */
+  .table-wrap { overflow-x: auto; margin-bottom: 1.5rem; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+    background: var(--surface);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  th {
+    background: var(--surface2);
+    color: var(--accent);
+    font-weight: 600;
+    text-align: left;
+    padding: 0.55rem 0.9rem;
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td {
+    padding: 0.48rem 0.9rem;
+    border: 1px solid var(--border);
+    vertical-align: top;
+    line-height: 1.5;
+  }
+  tr:nth-child(even) td { background: #f0f2fa; }
+
+  /* Badges */
+  .badge {
+    display: inline-block;
+    padding: 0.1rem 0.5rem;
+    border-radius: 4px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    margin: 1px 2px;
+    white-space: nowrap;
+  }
+  .b-blue   { background: #dce8ff; color: #1a3a8f; }
+  .b-green  { background: #d6f5e3; color: #145c30; }
+  .b-orange { background: #fff0d6; color: #7a3d00; }
+  .b-pink   { background: #f5d6ff; color: #5c1478; }
+  .b-teal   { background: #d0f5ee; color: #0a5c48; }
+  .b-yellow { background: #fff8d6; color: #5c4200; }
+  .b-red    { background: #ffd6d6; color: #7a1414; }
+  .b-gray   { background: #eaecf5; color: #3a4060; }
+
+  /* Code */
+  code {
+    background: #eef0fb;
+    padding: 0.1em 0.4em;
+    border-radius: 4px;
+    font-family: 'Cascadia Code', 'Consolas', monospace;
+    font-size: 0.82em;
+    color: #2c4aa8;
+  }
+  .mono { font-family: 'Cascadia Code', 'Consolas', monospace; }
+
+  /* Chip row */
+  .chips { display: flex; flex-wrap: wrap; gap: 4px; }
+
+  /* Section divider */
+  .section { margin-bottom: 3rem; }
+
+  ul { padding-left: 1.2rem; }
+  li { margin: 0.25rem 0; }
+
+  .note {
+    background: #eef2ff;
+    border-left: 3px solid var(--accent);
+    padding: 0.6rem 1rem;
+    border-radius: 0 6px 6px 0;
+    font-size: 0.83rem;
+    color: var(--text-dim);
+    margin: 0.8rem 0;
+  }
+
+  .tag-sm75  { background: #dff5df; color: #1a5c1a; }
+  .tag-sm80  { background: #dde8f5; color: #1a3d6e; }
+  .tag-sm89  { background: #fdf4e0; color: #6e4a00; }
+  .tag-sm90  { background: #f0e0ff; color: #5a1880; }
+  .tag-sm120 { background: #ffe0e0; color: #7a1414; }
+</style>
+</head>
+<body>
+
+<h1>🎵 Humming — GEMM Support Matrix &amp; Packaging Summary</h1>
+<p class="subtitle">
+  JIT-compiled quantized GEMM kernel library · Minimal deps (PyTorch + NVCC) · ~100 KB package
+</p>
+
+<!-- ───────────────────────────────────────────
+     1. GEMM TYPES
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>1. GEMM Types</h2>
+<div class="card-grid">
+  <div class="card">
+    <div class="card-title" style="color:#0d8c6b">Dense GEMM</div>
+    <code>GemmType.DENSE</code>
+    <p style="margin-top:0.5rem;font-size:0.85rem;color:var(--text-dim)">
+      Standard matrix multiplication (M×K × K×N). No token routing.
+    </p>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#3a5bd9">Indexed GEMM (MoE)</div>
+    <code>GemmType.INDEXED</code>
+    <p style="margin-top:0.5rem;font-size:0.85rem;color:var(--text-dim)">
+      Tokens are routed via an index tensor. Each token picks its expert.
+    </p>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#a07800">Grouped Contiguous GEMM (MoE)</div>
+    <code>GemmType.GROUPED_CONTIGUOUS</code>
+    <p style="margin-top:0.5rem;font-size:0.85rem;color:var(--text-dim)">
+      Expert groups are laid out contiguously in memory. Used for fused MoE.
+    </p>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#c0392b">Grouped Masked GEMM (MoE)</div>
+    <code>GemmType.GROUPED_MASKED</code>
+    <p style="margin-top:0.5rem;font-size:0.85rem;color:var(--text-dim)">
+      Expert groups use a bitmask to select active rows. Flexible but may have irregular shapes.
+    </p>
+  </div>
+</div>
+
+<div class="note">
+  Both Dense GEMM and all three MoE GEMM variants share the <strong>same unified kernel template</strong>
+  (<code>humming.cuh</code> / <code>humming_ws.cuh</code>).  The <code>gemm_type</code> field in
+  <code>ComputeConfig</code> specialises the generated CUDA code at JIT time.
+  There is also a separate <strong>MoE fused-mul-sum Triton kernel</strong>
+  (<code>moe_fused_mul_sum</code>) for the weighted reduction step after the GEMM.
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     2. ACTIVATION × WEIGHT SUPPORT MATRIX
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>2. Activation × Weight Support Matrix</h2>
+<div class="note">
+  <strong>Activation type = a_dtype</strong> (the input tensor type). 
+  <strong>Weight type = b_dtype</strong> (must satisfy <code>b_dtype.num_bits ≤ a_dtype.num_bits</code>).
+  Both Dense GEMM and MoE GEMMs share this same constraint table.
+</div>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Activation (a_dtype)</th>
+      <th>Min Device (SM)</th>
+      <th>Supported Weight Types (b_dtype)</th>
+      <th>PTX MMA Instruction</th>
+      <th>Notes</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>FP16</strong> <code>float16 / e5m10</code></td>
+      <td><span class="badge tag-sm75">SM75+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Turing+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–8</span>
+          <span class="badge b-orange">INT1–8 + dyn ZP</span>
+          <span class="badge b-blue">Any signed FP (bits≤8, exp≤5)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM75–SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k16.row.col<br>.f32.f16.f16.f32</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k16.f32.f16.f16</code>
+      </td>
+      <td>Broadest weight coverage; uses FP32 accumulator (FP16 optional via <code>use_f16_accum</code>).</td>
+    </tr>
+    <tr>
+      <td><strong>BF16</strong> <code>bfloat16 / e8m7</code></td>
+      <td><span class="badge tag-sm80">SM80+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Ampere+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–8</span>
+          <span class="badge b-orange">INT1–8 + dyn ZP</span>
+          <span class="badge b-blue">Any signed FP (bits≤8)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM80–SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k16.row.col<br>.f32.bf16.bf16.f32</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k16.f32.bf16.bf16</code>
+      </td>
+      <td>Same coverage as FP16 except FP weight exp constraint relaxed (any exp).</td>
+    </tr>
+    <tr>
+      <td><strong>FP8 e4m3</strong> <code>float8e4m3</code></td>
+      <td><span class="badge tag-sm89">SM89+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Ada+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–5</span>
+          <span class="badge b-orange">INT1–4 + dyn ZP</span>
+          <span class="badge b-blue">Any signed FP (exp≤4, man≤3)</span>
+          <span class="badge b-teal">FP4 e2m1 (MXFP4, w/ E8M0 scale)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k32.row.col<br>.f32.e4m3.e4m3.f32</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k32.f32.e4m3.e4m3</code>
+      </td>
+      <td>Supports FP4 weights via fused E8M0 scale (<code>use_fused_e8m0_scale</code>).</td>
+    </tr>
+    <tr>
+      <td><strong>FP8 e5m2</strong> <code>float8e5m2</code></td>
+      <td><span class="badge tag-sm89">SM89+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Ada+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–4</span>
+          <span class="badge b-orange">INT1–3 + dyn ZP</span>
+          <span class="badge b-blue">Any signed FP (exp≤5, man≤2)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k32.row.col<br>.f32.e5m2.e5m2.f32</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k32.f32.e5m2.e5m2</code>
+      </td>
+      <td>Mantissa is only 2 bits, so weight mantissa ≤ 2.</td>
+    </tr>
+    <tr>
+      <td><strong>FP4 e2m1</strong> <code>float4e2m1</code></td>
+      <td><span class="badge tag-sm120">SM120+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Blackwell+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–3</span>
+          <span class="badge b-orange">INT1–2 + dyn ZP</span>
+          <span class="badge b-blue">Any signed FP (exp≤2, man≤1)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM120):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k64.row.col<br>.f32.e2m1.e2m1.f32</code>
+      </td>
+      <td>Ultra-low-bit activation; requires Blackwell GPUs.</td>
+    </tr>
+    <tr>
+      <td><strong>INT8</strong> <code>int8</code></td>
+      <td><span class="badge tag-sm75">SM75+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Turing+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–8</span>
+          <span class="badge b-orange">INT1–7 + dyn ZP</span>
+          <span class="badge b-teal">FP4 e2m1 (MXFP4, w/ E8M0 scale)</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM75):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m8n8k16.row.col<br>.s32.s8.s8.s32.satfinite</code><br>
+        <strong>MMA (SM80–SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k32.row.col<br>.s32.s8.s8.s32.satfinite</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k32.s32.s8.s8.satfinite</code>
+      </td>
+      <td>Uses INT32 accumulator. Also supports MXFP4 weight via fused E8M0 scale.</td>
+    </tr>
+    <tr>
+      <td><strong>INT4</strong> <code>int4</code></td>
+      <td><span class="badge tag-sm80">SM80+</span><br><em style="font-size:0.78rem;color:var(--text-dim)">Ampere+</em></td>
+      <td>
+        <div class="chips">
+          <span class="badge b-green">Sym INT1–4</span>
+          <span class="badge b-orange">INT1–3 + dyn ZP</span>
+        </div>
+      </td>
+      <td>
+        <strong>MMA (SM80–SM89):</strong><br>
+        <code class="mono" style="font-size:0.74rem">mma.sync.aligned.m16n8k64.row.col<br>.s32.s4.s4.s32.satfinite</code><br>
+        <strong>WGMMA (SM90):</strong><br>
+        <code class="mono" style="font-size:0.74rem">wgmma.mma_async.sync.aligned<br>.m{N}n{M}k64.s32.s4.s4.satfinite</code>
+      </td>
+      <td>Uses INT32 accumulator. Integer-only path.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="note">
+  <strong>FP16 accumulator</strong> (<code>use_f16_accum=True</code>) is allowed only when:
+  activation is FP16, <em>or</em> activation is FP8 e4m3 with integer-type or FP weight with exp≤4.
+  All other cases use FP32 accumulator.
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     3. SCALE TYPES & DTYPES
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>3. Scale Types &amp; Scale Dtypes</h2>
+<div class="card-grid">
+  <div class="card">
+    <div class="card-title" style="color:#0d8c6b">CHANNEL</div>
+    One scale per output channel.<br>
+    <code>shape: [N, 1]</code>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#3a5bd9">GROUP</div>
+    One scale per group of K elements.<br>
+    <code>shape: [N, K // group_size]</code>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#a07800">BLOCK (2-D)</div>
+    2-D tiled scaling (N-axis and K-axis grouping).<br>
+    <code>shape: [N // gN, K // gK]</code><br>
+    <em style="font-size:0.8rem;color:var(--text-dim)">Always uses FP32 scale dtype</em>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#c0392b">TENSOR</div>
+    Single global scale per layer (or per expert).<br>
+    <code>shape: [1]</code>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#7b2fa0">GROUP_TENSOR</div>
+    Per-group scale multiplied by a global tensor scale.<br>
+    Two tensors: <code>weight_scale</code> + <code>global_scale</code>
+  </div>
+</div>
+
+<h3>Supported Scale Dtypes (bs_dtype)</h3>
+<div class="chips">
+  <span class="badge b-blue">FP16 (e5m10)</span>
+  <span class="badge b-teal">BF16 (e8m7)</span>
+  <span class="badge b-green">FP8 E4M3</span>
+  <span class="badge b-orange">FP8 E5M2</span>
+  <span class="badge b-pink">FP8 E8M0 / UE8M0 (for MXFP4)</span>
+  <span class="badge b-yellow">FP32</span>
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     4. WEIGHT SCHEMA (PACKING) FORMATS
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>4. Supported Input Weight Schemas (Packing Formats)</h2>
+<p style="color:var(--text-dim);font-size:0.86rem;margin-bottom:1rem">
+  All formats are converted to the <strong>Humming internal layout</strong> via
+  <code>convert_humming()</code> before kernel execution.
+</p>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Schema / Format</th>
+      <th>quant_method key</th>
+      <th>Weight Storage</th>
+      <th>Scale Storage</th>
+      <th>Zero-Point</th>
+      <th>Typical Use Case</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Humming Native</strong></td>
+      <td><code>humming</code></td>
+      <td><code>int32</code> packed<br><code>[N, K·bits/32]</code></td>
+      <td>FP16/BF16/FP8 per channel, group, block, or tensor</td>
+      <td>Optional int or FP</td>
+      <td>Direct / already-quantized weights</td>
+    </tr>
+    <tr>
+      <td><strong>GPTQ</strong></td>
+      <td><code>gptq</code></td>
+      <td><code>qweight</code> int32<br><code>[K·bits/32, N]</code> (column-major packed)</td>
+      <td><code>scales</code> fp16/bf16 per group<br><code>[K/g, N]</code></td>
+      <td><code>qzeros</code> int32 (packed, optional)</td>
+      <td>GPTQ-quantized models (4-bit, 8-bit)</td>
+    </tr>
+    <tr>
+      <td><strong>AWQ</strong></td>
+      <td><code>awq</code></td>
+      <td><code>qweight</code> int32<br><code>[K, N·bits/32]</code> (interleaved)</td>
+      <td><code>scales</code> fp16/bf16<br><code>[K/g, N]</code></td>
+      <td><code>qzeros</code> int32 (interleaved)</td>
+      <td>AWQ-quantized models; requires un-interleave step</td>
+    </tr>
+    <tr>
+      <td><strong>FP8</strong></td>
+      <td><code>fp8</code></td>
+      <td><code>weight</code> float8_e4m3fn<br><code>[N, K]</code></td>
+      <td>Tensor scale float32 <em>or</em> block scale float32<br><code>[N/bN, K/bK]</code></td>
+      <td>—</td>
+      <td>FP8 static/dynamic quantization (vLLM, TensorRT-LLM)</td>
+    </tr>
+    <tr>
+      <td><strong>MXFP4</strong></td>
+      <td><code>mxfp4</code></td>
+      <td><code>weight</code> int8<br><code>[N, K/2]</code> (2×FP4 packed per byte)</td>
+      <td><code>weight_scale</code> float8_e8m0fnu<br><code>[N, K/32]</code></td>
+      <td>—</td>
+      <td>MX-format FP4 (microscaling); group_size=32</td>
+    </tr>
+    <tr>
+      <td><strong>GPT-OSS MXFP4</strong></td>
+      <td><code>gpt_oss_mxfp4</code></td>
+      <td><code>weight</code> uint8<br><code>[N, K/2]</code></td>
+      <td><code>weight_scale</code> uint8<br><code>[N, K/32]</code></td>
+      <td>—</td>
+      <td>GPT open-source MXFP4 variant (uint8 scale)</td>
+    </tr>
+    <tr>
+      <td><strong>Bitnet</strong></td>
+      <td><code>bitnet</code></td>
+      <td><code>weight</code> uint8<br><code>[N/4, K]</code> (4 ternary values/byte)</td>
+      <td><code>weight_scale</code> fp16/bf16 tensor scale</td>
+      <td>—</td>
+      <td>BitNet 1.58-bit ternary weights {-1, 0, +1}; stored as uint2</td>
+    </tr>
+    <tr>
+      <td><strong>ModelOpt NVFP4</strong></td>
+      <td><code>modelopt</code> / <code>nvfp4</code></td>
+      <td><code>weight</code> uint8<br><code>[N, K/2]</code></td>
+      <td><code>weight_scale</code> float8_e4m3fn (group, g=16)<br><code>weight_scale_2</code> float32 global</td>
+      <td>—</td>
+      <td>NVIDIA ModelOpt FP4 (NV-specific MX-like format)</td>
+    </tr>
+    <tr>
+      <td><strong>ModelOpt MXFP8</strong></td>
+      <td><code>modelopt</code> / <code>mxfp8</code></td>
+      <td><code>weight</code> float8_e4m3fn<br><code>[N, K]</code></td>
+      <td><code>weight_scale</code> uint8 (E8M0)<br><code>[N, K/32]</code></td>
+      <td>—</td>
+      <td>ModelOpt MXFP8 block-scaled weights</td>
+    </tr>
+    <tr>
+      <td><strong>Compressed-Tensors</strong></td>
+      <td><code>compressed-tensors</code></td>
+      <td colspan="4">
+        Multi-format adapter supporting:<br>
+        <div class="chips" style="margin-top:0.3rem">
+          <span class="badge b-gray">int-quantized (int8)</span>
+          <span class="badge b-gray">float-quantized (fp8_e4m3)</span>
+          <span class="badge b-gray">naive-quantized (int8/fp8)</span>
+          <span class="badge b-gray">pack-quantized (int32 packed)</span>
+          <span class="badge b-teal">nvfp4-pack-quantized</span>
+          <span class="badge b-pink">mxfp4-pack-quantized</span>
+        </div>
+        Supports strategies: <code>channel</code>, <code>group</code>, <code>block</code>, <code>tensor</code>, <code>tensor_group</code>
+      </td>
+    </tr>
+  </tbody>
+</table>
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     5. INTERNAL PACKING (HUMMING LAYOUT)
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>5. Internal Humming Weight Layout (After transform())</h2>
+<div class="note">
+  All weight schemas are converted to a single unified <strong>Humming kernel layout</strong> before GEMM execution.
+  This layout is optimised for coalesced memory access inside the tiled CUDA kernel.
+</div>
+
+<div class="card-grid">
+  <div class="card">
+    <div class="card-title" style="color:#3a5bd9">Step 1 — Quantise &amp; Pack</div>
+    <ul style="font-size:0.85rem">
+      <li>Convert FP weight → integer/FP code via <code>quant_weight()</code></li>
+      <li>Pack N int32 values into <code>N·bits/32</code> int32 words via <code>pack_weight()</code></li>
+      <li>Shape: <code>[N, K·bits/32]</code></li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#0d8c6b">Step 2 — Repack to Kernel Layout</div>
+    <ul style="font-size:0.85rem">
+      <li>Call <code>repack_weight()</code> to re-tile the weight</li>
+      <li>Output shape: <code>[K // pack_k, N · pack_k · bits // 32]</code><br>
+        where <code>pack_k = 256 // a_bits</code></li>
+      <li>Separate paths for <strong>MMA</strong> (sm75–sm8x) and <strong>WGMMA</strong> (sm90)</li>
+      <li>Optional zero-point pre-subtraction baked in (<code>should_preprocess_with_zp</code>)</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#a07800">Step 3 — Scale Transformation</div>
+    <ul style="font-size:0.85rem">
+      <li>For channel/group scale: convert to fp16/bf16 (or keep FP8)</li>
+      <li>For block scale: stays FP32</li>
+      <li>If <code>should_apply_bs_on_c</code>: scale is absorbed into output; no in-kernel scale</li>
+      <li>INT weight scale optimisation (<code>use_int_weight_scale</code>): scale quantised to int16 + FP32 global factor</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#c0392b">MXFP4 + W4A8 Special Path</div>
+    <ul style="font-size:0.85rem">
+      <li>Fused E8M0 scale processing via <code>process_mxfp4_w4a8_weight()</code></li>
+      <li>Compresses E8M0 scale range to fit INT8/FP8 activation dynamic range</li>
+      <li>Delta offsets baked into weight; global scale carries residual factor</li>
+    </ul>
+  </div>
+</div>
+
+<h3>pack_k (K-dimension packing factor) by activation type</h3>
+<div class="table-wrap">
+<table style="max-width:500px">
+  <thead>
+    <tr><th>Activation bits</th><th>pack_k = 256 / a_bits</th><th>Example weight layout K tile</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>16-bit (FP16/BF16)</td><td>16</td><td>16 weight elements per K-tile</td></tr>
+    <tr><td>8-bit (FP8/INT8)</td><td>32</td><td>32 weight elements per K-tile</td></tr>
+    <tr><td>4-bit (FP4/INT4)</td><td>64</td><td>64 weight elements per K-tile</td></tr>
+  </tbody>
+</table>
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     6. MMA PATH SELECTION
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>6. MMA Instruction Path</h2>
+<div class="card-grid">
+  <div class="card">
+    <div class="card-title" style="color:#0d8c6b">MMA (Tensor Core v1/v2)</div>
+    Used on all non-SM90 devices: SM75 / SM80 / SM86 / SM89 (Turing / Ampere / Ada) and SM120+ (Blackwell).<br>
+    <code>MmaType.MMA</code><br>
+    <ul style="margin-top:0.5rem;font-size:0.85rem">
+      <li>warp-level <code>mma.sync</code> instruction</li>
+      <li>Supports cp.async on SM80+</li>
+      <li>MMA shape: 16×8 or 8×8 for INT8 on SM75</li>
+    </ul>
+  </div>
+  <div class="card">
+    <div class="card-title" style="color:#3a5bd9">WGMMA (SM90 Hopper)</div>
+    Used on SM90 only.<br>
+    <code>MmaType.WGMMA</code><br>
+    <ul style="margin-top:0.5rem;font-size:0.85rem">
+      <li>Warpgroup-level async GEMM</li>
+      <li>Supports TMA (Tensor Memory Accelerator) for A, B, C, scale, bias loads</li>
+      <li>Supports warp-specialisation (<code>use_warp_spec</code>): separate math + load warps</li>
+      <li>MMA shape: warp_shape_m × 64</li>
+    </ul>
+  </div>
+</div>
+</div>
+
+
+<!-- ───────────────────────────────────────────
+     7. QUICK REFERENCE
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>7. Quick Reference — GPU Compatibility</h2>
+<div class="table-wrap">
+<table>
+  <thead>
+    <tr>
+      <th>Architecture</th>
+      <th>SM Version</th>
+      <th>Activation Types</th>
+      <th>MMA Path</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Turing (T4, RTX 20xx)</td>
+      <td><span class="badge tag-sm75">SM75</span></td>
+      <td><span class="badge b-blue">FP16</span> <span class="badge b-gray">INT8</span></td>
+      <td>MMA</td>
+    </tr>
+    <tr>
+      <td>Ampere (A100, RTX 30xx, A10)</td>
+      <td><span class="badge tag-sm80">SM80 / SM86</span></td>
+      <td><span class="badge b-blue">FP16</span> <span class="badge b-teal">BF16</span> <span class="badge b-gray">INT8</span> <span class="badge b-pink">INT4</span></td>
+      <td>MMA + cp.async</td>
+    </tr>
+    <tr>
+      <td>Ada Lovelace (RTX 40xx, L40)</td>
+      <td><span class="badge tag-sm89">SM89</span></td>
+      <td><span class="badge b-blue">FP16</span> <span class="badge b-teal">BF16</span> <span class="badge b-green">FP8 e4m3</span> <span class="badge b-orange">FP8 e5m2</span> <span class="badge b-gray">INT8</span> <span class="badge b-pink">INT4</span></td>
+      <td>MMA + cp.async</td>
+    </tr>
+    <tr>
+      <td>Hopper (H100, H200)</td>
+      <td><span class="badge tag-sm90">SM90</span></td>
+      <td><span class="badge b-blue">FP16</span> <span class="badge b-teal">BF16</span> <span class="badge b-green">FP8 e4m3</span> <span class="badge b-orange">FP8 e5m2</span> <span class="badge b-gray">INT8</span> <span class="badge b-pink">INT4</span></td>
+      <td>WGMMA + TMA</td>
+    </tr>
+    <tr>
+      <td>Blackwell (B100, B200, RTX 50xx)</td>
+      <td><span class="badge tag-sm120">SM120</span></td>
+      <td><span class="badge b-blue">FP16</span> <span class="badge b-teal">BF16</span> <span class="badge b-green">FP8</span> <span class="badge b-gray">INT8</span> <span class="badge b-pink">INT4</span> <span class="badge b-red">FP4 e2m1</span></td>
+      <td>MMA (WGMMA SM90 path not used on SM120 per code)</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+</div>
+
+<h2>8. vLLM Integration</h2>
+
+<p>Humming is integrated into vLLM as a first-class quantization backend and MoE backend. The entry points are
+<code>vllm/model_executor/layers/quantization/humming.py</code> and
+<code>vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py</code>.</p>
+
+<h3 style="margin-top:1.2rem;color:var(--fg)">8.1 vLLM × Humming Support Matrix</h3>
+<p>Triggered by <code>--quantization humming</code> (linear layers) or <code>--moe-backend humming</code> (MoE). The
+<code>quant_method</code> key in the model's <code>quantization_config</code> determines which schema class is loaded.</p>
+
+<table>
+<thead>
+<tr>
+  <th>quant_method</th>
+  <th>Schema class</th>
+  <th>Weight dtype</th>
+  <th>Activation dtype (default)</th>
+  <th>Scale granularity</th>
+  <th>Notes</th>
+</tr>
+</thead>
+<tbody>
+
+<tr>
+  <td><code>humming</code></td>
+  <td><code>HummingWeightSchema</code></td>
+  <td>any ≤8-bit (int2–int8, fp4–fp8)</td>
+  <td>FP16 / BF16 (no quant)</td>
+  <td>CHANNEL / GROUP / BLOCK / TENSOR</td>
+  <td>Native Humming checkpoint format; also used for online-quant path</td>
+</tr>
+
+<tr>
+  <td><code>gptq</code></td>
+  <td><code>GPTQWeightSchema</code></td>
+  <td>uint2 / uint4 / uint8 (bits param)</td>
+  <td>FP16 / BF16</td>
+  <td>GROUP (group_size param)</td>
+  <td>GPTQ-format checkpoints; weight layout is <code>[K·bits/32, N]</code> (K-major)</td>
+</tr>
+
+<tr>
+  <td><code>awq</code></td>
+  <td><code>AWQWeightSchema</code></td>
+  <td>uint2 / uint4 / uint8 (bits param)</td>
+  <td>FP16 / BF16</td>
+  <td>GROUP (group_size param)</td>
+  <td>AWQ-format checkpoints; weight layout is <code>[N, K·bits/32]</code> (N-major)</td>
+</tr>
+
+<tr>
+  <td><code>fp8</code></td>
+  <td><code>Fp8WeightSchema</code> / <code>Fp8InputSchema</code></td>
+  <td>FP8 e4m3</td>
+  <td>FP8 e4m3 (SM89+, else INT8/FP16)</td>
+  <td>TENSOR or CHANNEL</td>
+  <td>Both weight and activation FP8; activation dtype falls back via <code>get_fallback_input_dtype()</code></td>
+</tr>
+
+<tr>
+  <td><code>mxfp4</code></td>
+  <td><code>Mxfp4WeightSchema</code></td>
+  <td>FP4 e2m1 (2 values/byte)</td>
+  <td>FP8 e4m3 or INT8 (W4A8)</td>
+  <td>GROUP (group_size=32, E8M0 scale)</td>
+  <td>W4A8 path bakes activation-range delta into weights at load time; requires SM80+</td>
+</tr>
+
+<tr>
+  <td><code>gpt_oss_mxfp4</code></td>
+  <td><code>GptOssMxfp4WeightSchema</code></td>
+  <td>FP4 e2m1 (2 values/byte)</td>
+  <td>FP8 e4m3 or INT8 (W4A8)</td>
+  <td>GROUP (group_size=32, uint8 scale)</td>
+  <td>GPT-OSS model variant of MXFP4; scale stored as uint8 instead of e8m0; use <code>--moe-backend humming</code> (not <code>--quantization humming</code>)</td>
+</tr>
+
+<tr>
+  <td><code>bitnet</code></td>
+  <td><code>BitnetWeightSchema</code></td>
+  <td>uint2 (ternary {−1, 0, +1})</td>
+  <td>INT8</td>
+  <td>CHANNEL</td>
+  <td>Values shifted +1 → {0,1,2} on pack; storage shape <code>[N//4, K]</code> as uint8</td>
+</tr>
+
+<tr>
+  <td><code>modelopt</code> <em>(nvfp4)</em></td>
+  <td><code>ModeloptWeightSchema</code></td>
+  <td>FP4 e2m1 + FP8 e4m3 global scale</td>
+  <td>FP4 e2m1 (SM120+) or FP8 e4m3 (SM89+)</td>
+  <td>GROUP (group_size=16) + TENSOR global</td>
+  <td>ModelOpt NVFP4 checkpoint; requires <code>quant_algo: nvfp4</code> in config</td>
+</tr>
+
+<tr>
+  <td><code>modelopt</code> <em>(mxfp8)</em></td>
+  <td><code>ModeloptMxfp8WeightSchema</code></td>
+  <td>FP8 e4m3 + E8M0 block scale</td>
+  <td>FP8 e4m3 (SM89+)</td>
+  <td>BLOCK (E8M0)</td>
+  <td>ModelOpt MXFP8 checkpoint; requires <code>quant_algo: mxfp8</code> in config</td>
+</tr>
+
+<tr>
+  <td><code>compressed-tensors</code></td>
+  <td><code>CompressedTensorsWeightSchema</code> / <code>CompressedTensorsInputSchema</code></td>
+  <td>int4 / int8 / fp8 e4m3 (type+bits fields)</td>
+  <td>FP8 e4m3, INT8, INT4, or FP4 e2m1 depending on format</td>
+  <td>group / channel / tensor / block / tensor_group</td>
+  <td>Covers llm-compressor / neural-compressor checkpoints; format field must be int-, float-, naive-, nvfp4-, or mxfp4-quantized</td>
+</tr>
+
+</tbody>
+</table>
+
+<h3 style="margin-top:1.5rem;color:var(--fg)">8.2 Activation Dtype Fallback Rules</h3>
+<p>When the requested activation dtype is not supported on the current GPU, <code>get_fallback_input_dtype()</code>
+automatically downgrades:</p>
+<table>
+<thead><tr><th>Requested</th><th>SM120+ (Blackwell)</th><th>SM89 (Ada)</th><th>SM80–86 (Ampere)</th><th>SM75 (Turing)</th></tr></thead>
+<tbody>
+<tr><td>FP4 e2m1</td><td>FP4 e2m1</td><td>FP8 e4m3</td><td>FP8 e4m3</td><td>FP8 e4m3</td></tr>
+<tr><td>FP8 e4m3</td><td>FP8 e4m3</td><td>FP8 e4m3</td><td>—</td><td>—</td></tr>
+<tr><td>INT4</td><td>INT4</td><td>INT4</td><td>INT4</td><td>FP8 → INT8</td></tr>
+<tr><td>INT8</td><td>INT8</td><td>INT8</td><td>INT8</td><td>INT8</td></tr>
+<tr><td>FP16 / BF16 (no quant)</td><td colspan="4" style="text-align:center">Always passed through unchanged</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:0.6rem">⚠ FP4 activation is currently disabled in the fallback logic (comment in code: <em>"float4e2m1 isn't fully tested now"</em>), so INT4/FP4 requests always fall back to FP8 e4m3 on SM89+.</p>
+
+<h3 style="margin-top:1.5rem;color:var(--fg)">8.3 MoE Expert Backends</h3>
+<p>MoE layers use <code>HummingMoEMethod</code> with sub-layers <code>w13</code> (gate+up, shape <code>[E, 2N, K]</code>) and
+<code>w2</code> (down, shape <code>[E, K, N]</code>). Selected by <code>VLLM_HUMMING_MOE_GEMM_TYPE</code>:</p>
+
+<table>
+<thead><tr><th>Class</th><th>GemmType</th><th>Activation format</th><th>Use case</th></tr></thead>
+<tbody>
+<tr>
+  <td><code>HummingIndexedExperts</code></td>
+  <td><span class="tag-sm tag-sm-int8">INDEXED</span></td>
+  <td>Standard (token-sorted)</td>
+  <td>Default; uses <code>moe_align_block_size</code> to pre-sort tokens per expert</td>
+</tr>
+<tr>
+  <td><code>HummingGroupedExperts</code></td>
+  <td><span class="tag-sm tag-sm-int4">GROUPED_CONTIGUOUS</span></td>
+  <td>Standard (permuted)</td>
+  <td>Contiguous expert layout; uses <code>moe_permute/unpermute</code></td>
+</tr>
+<tr>
+  <td><code>BatchedHummingGroupedExperts</code></td>
+  <td><span class="tag-sm tag-sm-fp8">GROUPED_MASKED</span></td>
+  <td>BatchedExperts (disaggregated)</td>
+  <td>Disaggregated / prefill-decode separation; takes <code>expert_num_tokens</code> mask</td>
+</tr>
+</tbody>
+</table>
+
+<h3 style="margin-top:1.5rem;color:var(--fg)">8.4 Weight Init Pipeline (linear + MoE)</h3>
+<div style="background:var(--code-bg);border-radius:8px;padding:1rem;font-family:monospace;font-size:0.82rem;margin:0.8rem 0;line-height:1.8">
+  <span style="color:#888">Step 1 — Weight loading</span><br>
+  &nbsp;&nbsp;FP16/BF16 checkpoint + <code>VLLM_HUMMING_ONLINE_QUANT_CONFIG</code> set → <code>quantize_weight()</code> on-the-fly<br>
+  &nbsp;&nbsp;Otherwise → load pre-quantized tensors; per-tensor transforms via <code>schema.process_loaded_weight()</code><br><br>
+  <span style="color:#888">Step 2 — Format conversion  (process_weights_after_loading)</span><br>
+  &nbsp;&nbsp;<code>schema.convert_humming()</code> → canonical Humming tensors<br>
+  &nbsp;&nbsp;Optional: <code>schema.requant_tensors()</code> if <code>VLLM_HUMMING_ONLINE_QUANT_CONFIG</code> + force_requant<br><br>
+  <span style="color:#888">Step 3 — Kernel metadata</span><br>
+  &nbsp;&nbsp;<code>HummingMethod.prepare_layer_meta()</code> → selects MMA/WGMMA, pads N to ×256, K to ×128<br><br>
+  <span style="color:#888">Step 4 — Weight packing</span><br>
+  &nbsp;&nbsp;<code>HummingMethod.transform_humming_layer()</code> → bit-pack + hardware repack
+</div>
+
+<h3 style="margin-top:1.5rem;color:var(--fg)">8.5 Using Humming with Any Checkpoint Format</h3>
+<p>The <strong>only required change</strong> is passing <code>--quantization humming</code> at launch. vLLM's
+<code>HummingConfig</code> reads the checkpoint's <code>quantization_config.json</code> and dispatches to the
+correct schema class automatically. The checkpoint file is <em>unchanged</em>.</p>
+
+<table>
+<thead><tr><th>Checkpoint quant_method</th><th>Without Humming</th><th>With <code>--quantization humming</code></th></tr></thead>
+<tbody>
+<tr><td><code>compressed-tensors</code></td><td>vLLM native CompressedTensors (Marlin/Torch)</td><td>Humming JIT kernel</td></tr>
+<tr><td><code>modelopt</code></td><td>vLLM native ModelOpt path</td><td>Humming JIT kernel</td></tr>
+<tr><td><code>gptq</code> / <code>awq</code></td><td>Marlin / AWQ backend</td><td>Humming JIT kernel</td></tr>
+<tr><td><code>fp8</code></td><td>vLLM native FP8 kernel</td><td>Humming JIT kernel</td></tr>
+</tbody>
+</table>
+
+<p style="margin-top:1rem"><strong>Dense model (compressed-tensors INT4 checkpoint):</strong></p>
+<div style="background:var(--code-bg);border-radius:8px;padding:1rem;font-family:monospace;font-size:0.82rem;margin:0.4rem 0;line-height:1.8">
+  <span style="color:#888"># Run with Humming kernels</span><br>
+  vllm serve &lt;model&gt; --quantization humming<br><br>
+  <span style="color:#888"># With FP8 activation quantization on top (SM89+ / Ada required)</span><br>
+  VLLM_HUMMING_INPUT_QUANT_CONFIG='{"quant_method":"humming","dtype":"float8e4m3"}' \<br>
+  &nbsp;&nbsp;vllm serve &lt;model&gt; --quantization humming
+</div>
+
+<p style="margin-top:1rem"><strong>MoE model (e.g. Mixtral, compressed-tensors or GPTQ):</strong></p>
+<div style="background:var(--code-bg);border-radius:8px;padding:1rem;font-family:monospace;font-size:0.82rem;margin:0.4rem 0;line-height:1.8">
+  <span style="color:#888"># Dense layers → --quantization humming</span><br>
+  <span style="color:#888"># MoE expert layers → --moe-backend humming</span><br>
+  vllm serve &lt;model&gt; \<br>
+  &nbsp;&nbsp;--quantization humming \<br>
+  &nbsp;&nbsp;--moe-backend humming \<br>
+  &nbsp;&nbsp;--tensor-parallel-size 2
+</div>
+
+<p class="note" style="margin-top:0.6rem">⚠ <strong>gpt_oss_mxfp4</strong> is the only exception: use
+<code>--moe-backend humming</code> <em>without</em> <code>--quantization humming</code> — passing both will raise an error.</p>
+
+<h3 style="margin-top:1.5rem;color:var(--fg)">8.6 Environment Variables</h3>
+<table>
+<thead><tr><th>Variable</th><th>Default</th><th>Effect</th></tr></thead>
+<tbody>
+<tr><td><code>VLLM_HUMMING_ONLINE_QUANT_CONFIG</code></td><td><em>None</em></td><td>JSON/file: force online quantization for weights (overrides checkpoint quant)</td></tr>
+<tr><td><code>VLLM_HUMMING_INPUT_QUANT_CONFIG</code></td><td><em>None</em></td><td>JSON/file: activation quantization config (FP8 / INT8 dynamic quant)</td></tr>
+<tr><td><code>VLLM_HUMMING_USE_F16_ACCUM</code></td><td><code>0</code></td><td>Use FP16 accumulator instead of FP32 (faster, slightly less precise)</td></tr>
+<tr><td><code>VLLM_HUMMING_MOE_GEMM_TYPE</code></td><td><code>indexed</code></td><td><code>indexed</code> / <code>grouped_contiguous</code> — selects MoE expert kernel class</td></tr>
+<tr><td><code>VLLM_BATCH_INVARIANT</code></td><td><em>False</em></td><td>Enable batch-invariant computation mode</td></tr>
+</tbody>
+</table>
+
+<!-- ───────────────────────────────────────────
+     9. SUB-BYTE WEIGHT PACKING DEEP-DIVE
+     ─────────────────────────────────────────── -->
+<div class="section">
+<h2>9. Sub-Byte Weight Packing Deep-Dive (1–8 bit)</h2>
+<div class="note">
+  Humming supports <strong>every integer bit width from 1 to 8</strong> as weight storage, and both signed and unsigned variants.
+  The CUDA kernel pipeline uses a three-stage process: <em>pack → repack → in-kernel dequant</em>,
+  with special handling for non-power-of-2 widths (3, 5, 6, 7).
+  This section explains the hardware-friendly packing design.
+</div>
+
+<h3>9.0 High-Level Packing Strategy</h3>
+<div class="card-grid" style="grid-template-columns:1fr">
+  <div class="card" style="border-left:4px solid var(--accent)">
+    <div class="card-title" style="color:var(--accent);font-size:0.95rem">Core idea: Algorithm-agnostic canonical form + hardware-specific tiling</div>
+    <p style="font-size:0.85rem;margin-top:0.4rem">
+      Humming decouples <strong>quantization format</strong> (how the model checkpoint stores weights)
+      from <strong>kernel layout</strong> (how the GPU reads them during GEMM). Every supported quantization method
+      (AWQ, GPTQ, Bitnet, MXFP4, FP8, compressed-tensors, etc.) is first converted to a single
+      <strong>canonical Humming representation</strong> — an <code>[N, K × B / 32]</code> packed int32 tensor with per-channel/group/block scales —
+      then that canonical form is re-tiled to match the MMA hardware.
+    </p>
+    <div style="background:var(--surface2);border-radius:8px;padding:1rem;margin-top:0.8rem;font-size:0.84rem;line-height:1.7">
+      <strong style="color:var(--accent4)">Checkpoint</strong> (AWQ / GPTQ / Bitnet / MXFP4 / FP8 / …)<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;↓ &nbsp;<code>schema.convert_humming()</code> — <em>algo-specific, no HW params</em><br>
+      <strong style="color:var(--accent3)">Canonical packed form</strong> — <code>[N, K×B/32]</code> int32 + scales + optional ZP<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;↓ &nbsp;<code>ops.pack_weight()</code> — <em>generic bit-packing (if not already packed)</em><br>
+      <strong style="color:var(--accent3)">Canonical packed form</strong> (guaranteed packed)<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;↓ &nbsp;<code>ops.repack_weight()</code> — <em>hardware-specific: uses a_bits, use_wgmma</em><br>
+      <strong style="color:var(--accent2)">Kernel-ready layout</strong> — <code>[K/pack_k, N×pack_k×B/32]</code> with MMA-aligned interleaving<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;↓ &nbsp;In-kernel <code>dequant()</code> — <em>unpack + convert to activation dtype on the fly</em><br>
+      <strong style="color:var(--green)">GEMM execution</strong>
+    </div>
+    <p style="font-size:0.82rem;margin-top:0.6rem;color:var(--text-dim)">
+      <strong>Why this design?</strong> ① New quantization methods only need to implement <code>convert_humming()</code>
+      — one adapter class, no CUDA changes. ② New GPU architectures only need changes to the repack + MMA config
+      — all schemas automatically benefit. ③ The canonical form is a clean serialization target for caching.
+    </p>
+  </div>
+</div>
+
+<h3>9.0b Steps to Pack a Float Tensor for the Humming Kernel</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">
+  If you start with an <code>[N, K]</code> FP16/BF16/FP32 weight tensor and want to run it through Humming,
+  here is the exact step-by-step pipeline:
+</p>
+<table>
+<thead><tr><th style="width:40px">#</th><th>Step</th><th>Function / Method</th><th>What happens</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><strong>Choose target dtype &amp; scale</strong></td><td><em>You decide</em></td>
+    <td>Pick <code>b_dtype</code> (e.g. <code>uint4</code>), scale type (group/channel/block), group size, zero-point policy.
+        Create a <code>HummingWeightSchema</code> with these settings.</td></tr>
+<tr><td>2</td><td><strong>Quantize</strong></td><td><code>quantize_weight()</code><br><small>(<code>utils/weight.py</code>)</small></td>
+    <td>Calls <code>ops.quant_weight()</code> (JIT CUDA kernel): each FP value → integer code.
+        Produces: <code>[N, K]</code> int32 + <code>[N, K/G]</code> scale + optional zero-point + optional global scale.
+        If <code>pack=True</code>, also calls <code>ops.pack_weight()</code> to get <code>[N, K×B/32]</code> int32.</td></tr>
+<tr><td>3</td><td><strong>Create layer &amp; load tensors</strong></td><td><code>HummingLinear()</code> or<br><code>HummingLinear.load_from_unquantized()</code></td>
+    <td>Constructs the module, stores packed weight + scales as parameters.
+        <code>load_from_unquantized()</code> wraps Steps 2+3 in a single call.</td></tr>
+<tr><td>4</td><td><strong>Prepare layer metadata</strong></td><td><code>prepare_layer_meta()</code></td>
+    <td>Resolves activation dtype (from input schema or default FP16/BF16),
+        computes padding (<code>N % 64</code>, <code>K % (128/a_bits)</code>),
+        creates <code>HummingLayerMeta</code> with all kernel config fields.</td></tr>
+<tr><td>5</td><td><strong>Pad tensors</strong></td><td><code>check_and_pad_tensors()</code></td>
+    <td>Pads weight, scale, ZP to meet alignment: <code>N_padded % 64 == 0</code>, <code>K_padded % (512/a_bits) == 0</code>.</td></tr>
+<tr><td>6</td><td><strong>Repack to kernel layout</strong></td><td><code>prepare_humming_weight()</code><br><small>→ <code>ops.repack_weight()</code></small></td>
+    <td>The <strong>hardware-specific</strong> step: rearranges <code>[N, K×B/32]</code> → <code>[K/pack_k, N×pack_k×B/32]</code>
+        with MMA-tile-aligned interleaving. Uses <code>a_bits</code> and <code>use_wgmma</code>. Zero-point can be baked in.</td></tr>
+<tr><td>7</td><td><strong>Prepare scales &amp; ZP</strong></td><td><code>prepare_humming_weight_scale()</code><br><code>prepare_humming_zero_point()</code></td>
+    <td>Transposes, casts, and optionally quantizes scales for in-kernel access.</td></tr>
+<tr><td>8</td><td><strong>Store as parameters</strong></td><td><code>may_set_param()</code></td>
+    <td>Replaces module parameters with the kernel-ready tensors.</td></tr>
+</tbody>
+</table>
+
+<p style="font-size:0.85rem;margin-top:0.6rem"><strong>Shortcut — all-in-one:</strong></p>
+<div style="background:var(--surface2);border-radius:8px;padding:0.8rem;font-family:monospace;font-size:0.8rem;margin:0.4rem 0;line-height:1.7">
+  <span style="color:#888"># Option A: From an unquantized FP tensor</span><br>
+  layer = HummingLinear(shape_n=N, shape_k=K, weight_config=schema)<br>
+  layer.load_from_unquantized(fp_weight) &nbsp;<span style="color:#888"># quantize + pack</span><br>
+  layer.transform() &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:#888"># convert_humming + prepare_layer_meta + repack</span><br>
+  <br>
+  <span style="color:#888"># Option B: From a safetensors checkpoint</span><br>
+  layer = HummingLinear.from_safetensors("model_dir/", prefix="model.layers.0.mlp.gate_proj.")<br>
+  layer.transform() &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;<span style="color:#888"># auto-detects schema, converts, repacks</span><br>
+  <br>
+  <span style="color:#888"># Then run:</span><br>
+  output = layer(input_tensor)
+</div>
+
+<p class="note" style="margin-top:0.5rem">
+  <strong><code>transform()</code></strong> is the single entry point that orchestrates everything:
+  it calls <code>schema.convert_humming()</code> (if not already in Humming format),
+  then <code>prepare_layer_meta()</code>, then <code>transform_humming_layer()</code>
+  (which does pad + repack + scale prep + store).
+</p>
+
+<h3>9.1 Defined Dtypes</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">
+  Python (<code>dtypes.py</code>) and C++ (<code>dtypes.cuh</code>) mirror the same type system:
+</p>
+<table>
+<thead><tr><th>Category</th><th>Types</th><th>Bits</th></tr></thead>
+<tbody>
+<tr><td>Unsigned int</td><td><code>uint1, uint2, uint3, uint4, uint5, uint6, uint7, uint8</code></td><td>1–8</td></tr>
+<tr><td>Signed int</td><td><code>int2, int3, int4, int5, int6, int7, int8, int32</code></td><td>2–8, 32</td></tr>
+<tr><td>Sub-byte float</td><td><code>float4e2m1, float6e2m3, float6e3m2</code></td><td>4, 6, 6</td></tr>
+<tr><td>Byte float</td><td><code>float8e4m3, float8e5m2, float8e8m0</code></td><td>8</td></tr>
+<tr><td>Standard float</td><td><code>float16, bfloat16, float32</code></td><td>16, 16, 32</td></tr>
+</tbody>
+</table>
+
+<h3>9.2 Which Bit Widths Can Be Weights?</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">
+  The kernel accepts any <code>b_dtype</code> with <code>num_bits ≤ 8</code> AND <code>num_bits ≤ a_dtype.num_bits</code>,
+  but the exact limits depend on the activation type and whether a zero-point is present
+  (<code>check_dtype()</code> at <code>kernel/humming.py:263–295</code>):
+</p>
+<table>
+<thead><tr><th>Activation (a_dtype)</th><th>Weight constraint (uint, no ZP)</th><th>Max weight bits (no ZP)</th><th>Weight constraint (uint, with ZP)</th><th>Max weight bits (with ZP)</th></tr></thead>
+<tbody>
+<tr><td>FP16 (mantissa=10)</td><td><code>bits ≤ mantissa + 2</code></td><td><strong>8</strong> (uint1–uint8)</td><td><code>bits ≤ mantissa + 1</code></td><td><strong>8</strong> (uint1–uint8)</td></tr>
+<tr><td>BF16 (mantissa=7)</td><td><code>bits ≤ mantissa + 2</code></td><td><strong>8</strong> (uint1–uint8)</td><td><code>bits ≤ mantissa + 1</code></td><td><strong>8</strong> (uint1–uint8)</td></tr>
+<tr><td>FP8 e4m3 (mantissa=3)</td><td><code>bits ≤ mantissa + 2</code></td><td><strong>5</strong> (uint1–uint5)</td><td><code>bits ≤ mantissa + 1</code></td><td><strong>4</strong> (uint1–uint4)</td></tr>
+<tr><td>FP8 e5m2 (mantissa=2)</td><td><code>bits ≤ mantissa + 2</code></td><td><strong>4</strong> (uint1–uint4)</td><td><code>bits ≤ mantissa + 1</code></td><td><strong>3</strong> (uint1–uint3)</td></tr>
+<tr><td>INT4</td><td><code>bits ≤ 4</code>, unsigned</td><td><strong>4</strong> (uint1–uint4)</td><td colspan="2">(same, unsigned only)</td></tr>
+<tr><td>INT8</td><td><code>bits ≤ 8</code>, unsigned</td><td><strong>8</strong> (uint1–uint8)</td><td colspan="2">(same, unsigned only)</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:0.5rem">
+  Float-type weights (e.g., <code>float4e2m1</code>, <code>float6e3m2</code>) require: signed, <code>exponent ≤ target exp</code>,
+  <code>mantissa ≤ target mantissa</code>. INT weight + INT activation with same bits must be the same type (e.g., <code>int4→int4</code>);
+  different bits requires unsigned weight.
+</p>
+
+<h3>9.3 Three-Stage Packing Pipeline</h3>
+<div class="card-grid">
+  <div class="card">
+    <div class="card-title" style="color:#3a5bd9">Stage 1 — Generic Bit-Pack</div>
+    <p style="font-size:0.85rem"><code>ops.pack_weight(tensor, num_bits)</code> → <code>pack_weight.cuh</code></p>
+    <ul style="font-size:0.83rem">
+      <li>Input: <code>[…, K]</code> int32 (one value per element)</li>
+      <li>Output: <code>[…, K × bits / 32]</code> int32</li>
+      <li>Algorithm: process <strong>32 values</strong> at a time</li>
+      <li>Value <em>i</em> → bit offset <code>i × bits</code></li>
+      <li>Target word = <code>(i × bits) / 32</code></li>
+      <li>If a value straddles a 32-bit boundary, the high part spills into the next word</li>
+      <li>Works for <strong>any</strong> bit width (1–8+)</li>
+    </ul>
+    <div style="background:var(--surface2);border-radius:6px;padding:0.6rem;font-family:monospace;font-size:0.78rem;margin-top:0.5rem;line-height:1.5">
+      32 values × B bits → B int32 words<br>
+      e.g. B=3: 32 values → 3 words (96 bits)<br>
+      e.g. B=5: 32 values → 5 words (160 bits)
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title" style="color:#0d8c6b">Stage 2 — Hardware Repack</div>
+    <p style="font-size:0.85rem"><code>ops.repack_weight()</code> → <code>process.cuh : weight_repack_nk</code></p>
+    <ul style="font-size:0.83rem">
+      <li>Input: <code>[N, K×B/32]</code> (packed from Stage 1)</li>
+      <li>Output: <code>[K / pack_k, N × pack_k × B / 32]</code></li>
+      <li><code>pack_k = 256 / a_bits</code> (16 for FP16, 32 for FP8, 64 for FP4)</li>
+      <li>Processes <strong>64×64 tiles</strong> via shared memory</li>
+      <li>Alignment: <code>padded_N % 64 == 0</code>, <code>padded_K % (512/a_bits) == 0</code></li>
+    </ul>
+    <p style="font-size:0.82rem;margin-top:0.4rem">
+      <strong>Inside each tile</strong>, data is rearranged into an MMA-friendly layout:
+    </p>
+    <div style="background:var(--surface2);border-radius:6px;padding:0.6rem;font-family:monospace;font-size:0.78rem;margin-top:0.3rem;line-height:1.5">
+      tmp shape decomposition:<br>
+      &nbsp; 4-bit act: [1][4][1][2][2][ 8] — 64 K-elements, 64 N-elements<br>
+      &nbsp; 8-bit act: [2][2][2][2][2][ 4] — 64 K-elements, 64 N-elements<br>
+      16-bit act: [4][1][4][2][2][ 2] — 64 K-elements, 64 N-elements<br>
+      Indices map to: [i1][i2][i3][i4][i5][i6]<br>
+      &nbsp; i1 = j/2, i2 = row_block, i3 = n_block/16<br>
+      &nbsp; i4 = n%2 (or k%2 if WGMMA), i5 = k%2 (or n%2), i6 = k<br>
+      WGMMA transposes i4↔i5 for the mini-block layout
+    </div>
+  </div>
+
+  <div class="card" style="grid-column: 1 / -1">
+    <div class="card-title" style="color:#a07800">Stage 3 — Interleaved Sub-Byte Pack (<code>humming_pack_weight</code>)</div>
+    <p style="font-size:0.85rem;margin-bottom:0.5rem">
+      Called inside Stage 2 after the tile rearrangement. This is where the magic happens for non-power-of-2 bit widths.
+    </p>
+    <p style="font-size:0.84rem"><strong>Step A — Pad-then-interleave:</strong> Values are placed into
+      <code>kNumBitsPaddedB = next_power_of_2(B)</code>-bit slots, with interleaving to match the activation stride:</p>
+    <div style="background:var(--surface2);border-radius:6px;padding:0.6rem;font-family:monospace;font-size:0.78rem;margin:0.4rem 0;line-height:1.5">
+      N = 32 / kNumBitsPaddedB &nbsp;&nbsp; <span style="color:#888">// values per int32 in padded layout</span><br>
+      stride = 32 / kNumBitsA &nbsp;&nbsp;&nbsp; <span style="color:#888">// activation element stride</span><br>
+      group_size = N / stride<br>
+      index(i) = (i % group_size) × stride + (i / group_size)<br>
+      <span style="color:#888">// e.g. for 3-bit weight + 4-bit act: N=8, stride=8, group=1 → identity</span><br>
+      <span style="color:#888">// for 3-bit weight + 8-bit act: N=8, stride=4, group=2 → [0,2,4,6,1,3,5,7]</span>
+    </div>
+
+    <p style="font-size:0.84rem;margin-top:0.6rem"><strong>Step B — Bit-stitching compression:</strong> For non-power-of-2 widths, custom bitmask operations compress the padded words down to the true bit count:</p>
+    <table style="margin-top:0.4rem">
+    <thead><tr><th>Weight bits (B)</th><th>Padded to</th><th>Words in → Words out</th><th>Compression</th><th>Technique</th></tr></thead>
+    <tbody>
+    <tr><td>1</td><td>1 (PoT)</td><td>1 → 1</td><td>—</td><td>No stitching needed</td></tr>
+    <tr><td>2</td><td>2 (PoT)</td><td>2 → 2</td><td>—</td><td>No stitching needed</td></tr>
+    <tr style="background:#fffde7"><td><strong>3</strong></td><td>4</td><td>4 → 3</td><td>25%</td><td>Nibble-level masks: <code>0x77777777</code>, <code>0x44444444</code>, <code>0x33333333</code>…</td></tr>
+    <tr><td>4</td><td>4 (PoT)</td><td>4 → 4</td><td>—</td><td>No stitching needed</td></tr>
+    <tr style="background:#fffde7"><td><strong>5</strong></td><td>8</td><td>8 → 5</td><td>37.5%</td><td>Byte-level masks: <code>0x1F1F1F1F</code>, <code>0x1C1C1C1C</code>… (5 output words)</td></tr>
+    <tr style="background:#fffde7"><td><strong>6</strong></td><td>8</td><td>8 → 6</td><td>25%</td><td>Byte-level masks: <code>0x3F3F3F3F</code>, <code>0x30303030</code>… (6 output words)</td></tr>
+    <tr style="background:#fffde7"><td><strong>7</strong></td><td>8</td><td>8 → 7</td><td>12.5%</td><td>Byte-level masks: <code>0x7F7F7F7F</code>, <code>0x40404040</code>… (7 output words)</td></tr>
+    <tr><td>8</td><td>8 (PoT)</td><td>8 → 8</td><td>—</td><td>No stitching needed</td></tr>
+    </tbody>
+    </table>
+    <p class="note" style="margin-top:0.5rem">
+      The stitching is applied 4× per tile (loop <code>i = 0..3</code>).
+      Each iteration processes one row group, combining adjacent padded words with
+      <strong>AND-OR-SHIFT</strong> operations that fit in a single <code>lop3</code> PTX instruction on modern GPUs.
+    </p>
+  </div>
+</div>
+
+<h3>9.4 Kernel-Side Dequantization: Two Paths</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">
+  During GEMM execution, the kernel must unpack the compressed weight values and convert them to the activation dtype.
+  Humming uses two separate dequant routines selected at compile time (<code>dequant.cuh:104–110</code>):
+</p>
+<table>
+<thead><tr><th>Path</th><th>Bit widths</th><th>Selection criterion</th><th>Strategy</th></tr></thead>
+<tbody>
+<tr>
+  <td><code>dequant_b1248</code></td>
+  <td>1, 2, 4, 8</td>
+  <td><code>bits == next_power_of_2(bits)</code></td>
+  <td>Simple shift + mask — values align to 32-bit word boundaries evenly. <code>32 % B == 0</code> is always true.</td>
+</tr>
+<tr>
+  <td><code>dequant_b3567</code></td>
+  <td>3, 5, 6, 7</td>
+  <td><code>bits ≠ next_power_of_2(bits)</code></td>
+  <td>Uses <code>get_quanted_value_group()</code>: finds the padded-width slot, extracts bits that may straddle two adjacent words via <code>construct_quanted_value()</code>.</td>
+</tr>
+</tbody>
+</table>
+
+<h3 style="margin-top:1rem">9.5 Dequantization Conversion Strategies</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">After extracting the raw integer/float value, the kernel converts it to the target activation format (<code>dequant_single.cuh</code>):</p>
+<table>
+<thead><tr><th>Source → Target</th><th>Function</th><th>Method</th></tr></thead>
+<tbody>
+<tr><td>uint → int4/int8</td><td><code>uint_to_int</code></td><td>Subtract zero-point, XOR with sign bit mask. Uses <code>lop3</code> for single-instruction AND-OR.</td></tr>
+<tr><td>uint → FP16/BF16 (fits mantissa)</td><td><code>uint_to_f16</code></td><td>Place integer value in mantissa bits of FP16 base constant (<code>0x6400</code> for FP16, <code>0x4300</code> for BF16), subtract zero-point as half2.</td></tr>
+<tr><td>uint → FP8/FP4 (normalized)</td><td><code>normalized_uint_to_fp</code></td><td>Sign-magnitude conversion: extract sign bit, shift to target width, add carry for two's-complement mapping.</td></tr>
+<tr><td>float → float (widening)</td><td><code>fp_to_fp</code></td><td>Shift exponent+mantissa bits to target positions. Special case: <code>float8e8m0 → bf16</code> uses <code>__byte_perm</code>.</td></tr>
+<tr><td>float4e2m1 → FP8/INT8 (MXFP4)</td><td><code>fused_dequant_for_mxfp4</code></td><td>Fused path: extracts sign/mantissa from FP4, looks up E8M0 scale offset via <code>__byte_perm</code>, combines in one pass.</td></tr>
+</tbody>
+</table>
+
+<h3 style="margin-top:1rem">9.6 Practical Schema Bit Widths</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">How each quantization schema maps to actual weight bit widths:</p>
+<table>
+<thead><tr><th>Schema</th><th>Weight dtype</th><th>Bits</th><th>Packing path</th></tr></thead>
+<tbody>
+<tr><td>Bitnet</td><td><code>uint2</code></td><td>2</td><td>Ternary {-1,0,+1} shifted to {0,1,2} → 2-bit pack. Stored as <code>[N/4, K]</code> uint8.</td></tr>
+<tr><td>AWQ</td><td><code>uint{bits}</code></td><td>Configurable (typically 4)</td><td>Unpack algo-specific interleave → repack as Humming layout.</td></tr>
+<tr><td>GPTQ</td><td><code>uint{bits}</code></td><td>Configurable (typically 2, 3, 4, 8)</td><td>Transpose + repack. Supports <code>desc_act=False</code> only.</td></tr>
+<tr><td>MXFP4</td><td><code>float4e2m1</code></td><td>4</td><td>With E8M0 block scale. Special W4A8 delta-offset path.</td></tr>
+<tr><td>ModelOpt MXFP4</td><td><code>float4e2m1</code></td><td>4</td><td>Same as MXFP4 with modelopt checkpoint format.</td></tr>
+<tr><td>FP8</td><td><code>float8e4m3</code></td><td>8</td><td>Direct view as int32 + repack. Tensor/block scale.</td></tr>
+<tr><td>Compressed-tensors</td><td><code>uint{N}</code> or <code>float4e2m1</code></td><td>Variable</td><td>Dispatch by config: int types → uint, FP4 → float4e2m1.</td></tr>
+<tr><td>Humming (native)</td><td>Any <code>b_dtype</code></td><td>1–8</td><td>Already in canonical Humming format — direct pack+repack.</td></tr>
+</tbody>
+</table>
+
+<h3 style="margin-top:1rem">9.7 Memory Efficiency</h3>
+<p style="font-size:0.85rem;margin-bottom:0.5rem">
+  The bit-stitching achieves <strong>near-optimal compression</strong> for odd bit widths. The only overhead is the
+  per-tile padding to meet alignment constraints:
+</p>
+<table style="max-width:600px">
+<thead><tr><th>Weight bits</th><th>Values per int32</th><th>Theoretical ratio</th><th>Actual storage per value</th><th>Overhead vs. theoretical</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>32</td><td>0.031 bytes</td><td>0.125 bytes (int32 granularity)</td><td>None (32 divides 32)</td></tr>
+<tr><td>2</td><td>16</td><td>0.25 bytes</td><td>0.25 bytes</td><td>None</td></tr>
+<tr><td>3</td><td>10.67</td><td>0.375 bytes</td><td>0.375 bytes</td><td>None (3 words / 32 values)</td></tr>
+<tr><td>4</td><td>8</td><td>0.5 bytes</td><td>0.5 bytes</td><td>None</td></tr>
+<tr><td>5</td><td>6.4</td><td>0.625 bytes</td><td>0.625 bytes</td><td>None (5 words / 32 values)</td></tr>
+<tr><td>6</td><td>5.33</td><td>0.75 bytes</td><td>0.75 bytes</td><td>None (6 words / 32 values)</td></tr>
+<tr><td>7</td><td>4.57</td><td>0.875 bytes</td><td>0.875 bytes</td><td>None (7 words / 32 values)</td></tr>
+<tr><td>8</td><td>4</td><td>1.0 bytes</td><td>1.0 bytes</td><td>None</td></tr>
+</tbody>
+</table>
+<p class="note" style="margin-top:0.5rem">
+  The generic <code>pack_weight</code> achieves <strong>zero wasted bits</strong> for all bit widths 1–8.
+  The interleaved repack (<code>humming_pack_weight</code>) also maintains zero waste thanks to the bit-stitching step —
+  the padded intermediate representation is only transient (in registers), and the final output is at exactly <code>B</code> bits per value.
+  Padding overhead exists only at tile boundaries (<code>N % 64</code>, <code>K % (512/a_bits)</code>).
+</p>
+
+</div>
+
+<p style="color:#5a6380;font-size:0.78rem;margin-top:2rem;border-top:1px solid var(--border);padding-top:0.8rem">
+  Generated from <strong>inclusionAI/humming</strong> source analysis · 
+  Files: <code>dtypes.py</code>, <code>config/</code>, <code>kernel/humming.py</code>, <code>schema/</code>, <code>layer.py</code>, <code>ops/weight.py</code>,
+  <code>include/humming/kernel/pack_weight.cuh</code>, <code>include/humming/kernel/process.cuh</code>,
+  <code>include/humming/datatype/dequant.cuh</code>, <code>include/humming/datatype/dequant_prepare.cuh</code><br>
+  vLLM integration files: <code>quantization/humming.py</code>, <code>quantization/utils/humming_utils.py</code>,
+  <code>fused_moe/experts/fused_humming_moe.py</code>, <code>config/kernel.py</code>
+</p>
+
+</body>
+</html>
